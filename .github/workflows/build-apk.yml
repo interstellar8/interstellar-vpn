@@ -23,6 +23,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.22'
+          cache: false
 
       - name: Install gomobile & Build Native Core (Xray + tun2socks)
         run: |
@@ -38,6 +39,7 @@ jobs:
           mkdir -p app/libs
           cd core
           go mod tidy
+          go get golang.org/x/mobile/bind
           gomobile bind -v -androidapi 26 -target=android/arm64 -ldflags="-s -w" -o ../app/libs/novacore.aar .
 
       - name: Setup Gradle
