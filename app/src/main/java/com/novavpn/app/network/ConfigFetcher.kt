@@ -135,7 +135,7 @@ object ConfigFetcher {
         val trimmed = raw.trim()
         if (trimmed.contains("://")) return trimmed
         return try {
-            val clean = trimmed.replace("\s".toRegex(), "")
+            val clean = trimmed.filterNot { it.isWhitespace() }
             val bytes = Base64.decode(clean, Base64.DEFAULT)
             val decoded = String(bytes, Charsets.UTF_8)
             if (decoded.contains("://")) decoded else trimmed
