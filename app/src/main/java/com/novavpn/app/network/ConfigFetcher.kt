@@ -12,7 +12,6 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.util.Locale
@@ -54,40 +53,68 @@ object ConfigFetcher {
         val nlList = mutableListOf<ServerNode>()
         val deList = mutableListOf<ServerNode>()
         val usList = mutableListOf<ServerNode>()
+        val untaggedList = mutableListOf<ServerNode>()
         val seenHostPort = mutableSetOf<String>()
 
         for ((index, line) in collectedLines.withIndex()) {
-            if (nlList.size >= MAX_PER_COUNTRY &&
-                deList.size >= MAX_PER_COUNTRY &&
-                usList.size >= MAX_PER_COUNTRY
-            ) {
-                break
-            }
-
             val parsed = parseConfigLine(line, index) ?: continue
-            val uniqueKey = "${parsed.countryCode}:${parsed.host}:${parsed.port}"
+            val uniqueKey = "${parsed.host}:${parsed.port}"
             if (!seenHostPort.add(uniqueKey)) continue
 
             when (parsed.countryCode) {
                 "NL" -> if (nlList.size < MAX_PER_COUNTRY) nlList.add(parsed)
                 "DE" -> if (deList.size < MAX_PER_COUNTRY) deList.add(parsed)
                 "US" -> if (usList.size < MAX_PER_COUNTRY) usList.add(parsed)
+                else -> if (untaggedList.size < MAX_PER_COUNTRY * 3) untaggedList.add(parsed)
+            }
+
+            if (nlList.size >= MAX_PER_COUNTRY &&
+                deList.size >= MAX_PER_COUNTRY &&
+                usList.size >= MAX_PER_COUNTRY
+            ) {
+                break
             }
         }
 
-        val combined = nlList + deList + usList
+        // اگر منابع فعلی برچسب کشور نداشتند، از کانفیگ‌های سالم بدون برچسب استفاده کن
+        val combined = mutableListOf<ServerNode>()
+        combined.addAll(nlList)
+        combined.addAll(deList)
+        combined.addAll(usList)
+
+        if (combined.size < 9 && untaggedList.isNotEmpty()) {
+            val fallbackCountries = listOf(
+                Triple("NL", "هلند", "🇳🇱"),
+                Triple("DE", "آلمان", "🇩🇪"),
+                Triple("US", "آمریکا", "🇺🇸")
+            )
+            var idx = 0
+            for (node in untaggedList) {
+                if (combined.size >= 18) break
+                val (code, nameFa, flag) = fallbackCountries[idx % 3]
+                idx++
+                combined.add(
+                    node.copy(
+                        countryCode = code,
+                        countryFa = nameFa,
+                        flagEmoji = flag,
+                        label = "سرور عمومی #$idx"
+                    )
+                )
+            }
+        }
+
         if (combined.isEmpty()) {
             return@withContext FetchResult(
                 servers = emptyList(),
                 sourceCount = successfulSources,
-                errorMessage = "کانفیگ معتبری برای هلند، آلمان یا آمریکا پیدا نشد."
+                errorMessage = "هیچ کانفیگ قابل استفاده‌ای در این لینک‌ها وجود نداشت."
             )
         }
 
         FetchResult(servers = combined, sourceCount = successfulSources)
     }
 
-    // Battery-friendly: limit concurrent sockets to 4
     suspend fun measurePings(servers: List<ServerNode>): List<ServerNode> = coroutineScope {
         val semaphore = Semaphore(4)
         servers.map { server ->
@@ -119,7 +146,7 @@ object ConfigFetcher {
                 connectTimeout = 7000
                 readTimeout = 9000
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "NovaVPN/3.0 (Android)")
+                setRequestProperty("User-Agent", "NovaVPN/4.1 (Android)")
             }
             if (conn.responseCode in 200..299) {
                 conn.inputStream.bufferedReader().use { it.readText() }
@@ -158,6 +185,8 @@ object ConfigFetcher {
             else -> return null
         }
 
+        val (host, port) = extractHostPort(line) ?: return null
+
         val hashIdx = line.indexOf('#')
         val rawRemark = if (hashIdx != -1) line.substring(hashIdx + 1) else ""
         val decodedRemark = try {
@@ -166,30 +195,26 @@ object ConfigFetcher {
             rawRemark
         }
 
-        val country = detectTargetCountry(decodedRemark) ?: return null
-        val (host, port) = extractHostPort(line) ?: return null
-
+        val country = detectTargetCountry(decodedRemark) ?: "ANY"
         val countryFa = when (country) {
             "NL" -> "هلند"
             "DE" -> "آلمان"
-            else -> "آمریکا"
+            "US" -> "آمریکا"
+            else -> "عمومی"
         }
         val flag = when (country) {
             "NL" -> "🇳🇱"
             "DE" -> "🇩🇪"
-            else -> "🇺🇸"
-        }
-        val cityHint = when (country) {
-            "NL" -> "آمستردام"
-            "DE" -> "فرانکفورت"
-            else -> "نیویورک"
+            "US" -> "🇺🇸"
+            else -> "🌍"
         }
 
         val cleanName = decodedRemark
-            .replace(Regex("[\r\n]+"), " ")
+            .replace('\r', ' ')
+            .replace('\n', ' ')
             .trim()
             .take(26)
-            .ifBlank { "$countryFa — $cityHint #${index + 1}" }
+            .ifBlank { "$countryFa #${index + 1}" }
 
         return ServerNode(
             id = "${country}_${index}_${host.hashCode()}",
@@ -213,7 +238,9 @@ object ConfigFetcher {
             lower.contains("holland") ||
             lower.contains("amsterdam") ||
             lower.contains("هلند") ||
-            Regex("(^|[^a-z])nl([^a-z]|$)").containsMatchIn(lower)
+            lower.contains(" nl ") ||
+            lower.startsWith("nl-") ||
+            lower.contains("-nl-")
         ) return "NL"
 
         if (remark.contains("🇩🇪") ||
@@ -224,7 +251,9 @@ object ConfigFetcher {
             lower.contains("nuremberg") ||
             lower.contains("falkenstein") ||
             lower.contains("آلمان") ||
-            Regex("(^|[^a-z])de([^a-z]|$)").containsMatchIn(lower)
+            lower.contains(" de ") ||
+            lower.startsWith("de-") ||
+            lower.contains("-de-")
         ) return "DE"
 
         if (remark.contains("🇺🇸") ||
@@ -238,7 +267,9 @@ object ConfigFetcher {
             lower.contains("miami") ||
             lower.contains("seattle") ||
             lower.contains("آمریکا") ||
-            Regex("(^|[^a-z])us([^a-z]|$)").containsMatchIn(lower)
+            lower.contains(" us ") ||
+            lower.startsWith("us-") ||
+            lower.contains("-us-")
         ) return "US"
 
         return null
@@ -246,10 +277,35 @@ object ConfigFetcher {
 
     private fun extractHostPort(configLine: String): Pair<String, Int>? {
         return try {
-            val withoutFragment = configLine.substringBefore('#')
-            val uri = URI(withoutFragment)
-            val host = uri.host ?: return null
-            val port = if (uri.port > 0) uri.port else 443
+            val body = configLine
+                .substringAfter("://")
+                .substringBefore('#')
+                .substringBefore('?')
+                .substringBefore('/')
+
+            val hostPort = if (body.contains('@')) {
+                body.substringAfter('@')
+            } else {
+                // Shadowsocks base64 without @
+                val decoded = decodeIfBase64(body)
+                if (decoded.contains('@')) decoded.substringAfter('@') else return null
+            }
+
+            if (hostPort.isBlank()) return null
+
+            if (hostPort.startsWith("[")) {
+                val closeIdx = hostPort.indexOf(']')
+                if (closeIdx <= 1) return null
+                val host = hostPort.substring(1, closeIdx)
+                val portStr = hostPort.substring(closeIdx + 1).removePrefix(":")
+                val port = portStr.toIntOrNull() ?: 443
+                return host to port
+            }
+
+            val colonIdx = hostPort.lastIndexOf(':')
+            val host = if (colonIdx > 0) hostPort.substring(0, colonIdx) else hostPort
+            val port = if (colonIdx > 0) hostPort.substring(colonIdx + 1).toIntOrNull() ?: 443 else 443
+            if (host.isBlank() || host.contains(' ')) return null
             host to port
         } catch (_: Exception) {
             null
