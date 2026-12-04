@@ -509,8 +509,7 @@ fun NovaVpnScreen(
 
     if (showSourcesDialog) {
         var urlsText by remember {
-            mutableStateOf(ServerRepository.getSubscriptionUrls(context).joinToString("
-"))
+                        mutableStateOf(ServerRepository.getSubscriptionUrls(context).joinToString(separator = System.lineSeparator()))
         }
         AlertDialog(
             onDismissRequest = { showSourcesDialog = false },
