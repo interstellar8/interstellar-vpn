@@ -19,10 +19,10 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Set up Go 1.22
+      - name: Set up Go 1.23
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.23'
           cache: false
 
       - name: Install gomobile & Build Native Core (Xray + tun2socks)
@@ -40,7 +40,7 @@ jobs:
           cd core
           go mod tidy
           go get golang.org/x/mobile/bind
-          gomobile bind -v -androidapi 26 -target=android/arm64 -ldflags="-s -w" -o ../app/libs/novacore.aar .
+          gomobile bind -v -androidapi 26 -target=android/arm64 -ldflags="-s -w -checklinkname=0" -o ../app/libs/novacore.aar .
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
